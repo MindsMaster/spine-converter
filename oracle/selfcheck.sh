@@ -31,7 +31,7 @@ known() {
 
 # one <version> <json> compares the json and skel of one export
 one() {
-	local version=$1 json=$2 dir stem skel atlas name reason keys tolerance=(0.05 5e-3)
+	local version=$1 json=$2 dir stem skel atlas name reason keys flags=() tolerance=(0.05 5e-3)
 	[ "$version" = 4.3 ] || tolerance=(5 5e-2 5e-3)
 	dir=$(dirname "$json")
 	stem=$(basename "$json" .json)
@@ -53,15 +53,13 @@ one() {
 		}
 		json="$tmp/linear.json"
 	fi
-	dump "$version" "$json" "$atlas" "$tmp/json.jsonl" && dump "$version" "$skel" "$atlas" "$tmp/skel.jsonl" || {
+	dump "$version" "$json" "$atlas" "$tmp/json.dump" && dump "$version" "$skel" "$atlas" "$tmp/skel.dump" || {
 		failed "$name"
 		return 0
 	}
-	if [ "${version%%.*}" -lt 4 ]; then
-		common_skins "$tmp/json.jsonl" "$tmp/skel.jsonl" >"$tmp/common.jsonl"
-		mv "$tmp/common.jsonl" "$tmp/json.jsonl"
-	fi
-	check "$name" "$tmp/json.jsonl" "$tmp/skel.jsonl" "${tolerance[@]}"
+	# skel exports before 4.0 drop skins without attachments
+	if [ "${version%%.*}" -lt 4 ]; then flags=(--common-skins); fi
+	check "$name" "${flags[@]}" "$tmp/json.dump" "$tmp/skel.dump" "${tolerance[@]}"
 }
 
 for version in "$@"; do

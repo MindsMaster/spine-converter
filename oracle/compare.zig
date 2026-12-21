@@ -6,7 +6,6 @@ const max_reported = 10;
 /// Rig animations and trailing bones the converter adds, see helper_prefix
 const helper_prefix = "spine-converter/";
 
-/// Line format written by oracle/dump_*.cpp
 pub fn main(init: std.process.Init) !u8 {
     const io = init.io;
     const arena = init.arena.allocator();
@@ -16,6 +15,7 @@ pub fn main(init: std.process.Init) !u8 {
     var clip_region = false;
     var dark = true;
     var dropped = false;
+    var common_skins = false;
     var excuse_path: ?[]const u8 = null;
     var next: usize = 0;
     while (next < all_args.len) : (next += 1) {
@@ -28,6 +28,8 @@ pub fn main(init: std.process.Init) !u8 {
             dark = false;
         } else if (std.mem.eql(u8, arg, "--no-dropped")) {
             dropped = true;
+        } else if (std.mem.eql(u8, arg, "--common-skins")) {
+            common_skins = true;
         } else if (std.mem.eql(u8, arg, "--excuse") and next + 1 < all_args.len) {
             next += 1;
             excuse_path = all_args[next];
@@ -40,18 +42,16 @@ pub fn main(init: std.process.Init) !u8 {
     defer out.flush() catch {};
 
     if (args.items.len < 3 or args.items.len > 6) {
-        try out.writeAll("usage: pose-compare [--no-clip | --clip-region] [--no-dark] [--no-dropped] [--excuse <scope>] <expected.jsonl> <actual.jsonl> [abs tolerance] [rel tolerance] [color tolerance]\n");
+        try out.writeAll("usage: pose-compare [--no-clip | --clip-region] [--no-dark] [--no-dropped] [--common-skins] [--excuse <scope>] <expected.dump> <actual.dump> [abs tolerance] [rel tolerance] [color tolerance]\n");
         return 2;
     }
-    // samples parse one pair at a time, a parsed dump takes many times its size
-    const expected = try readLines(io, arena, args.items[1]);
-    const actual = try readLines(io, arena, args.items[2]);
-    if (expected.len == 0 or actual.len == 0) {
+    const expected: Dump = try .open(io, arena, args.items[1]);
+    const actual: Dump = try .open(io, arena, args.items[2]);
+    if (expected.frames.len == 0 or actual.frames.len == 0) {
         try out.writeAll("empty dump\n");
         return 1;
     }
-    const names = try std.json.parseFromSliceLeaky(Value, arena, expected[0], .{});
-    const actual_names = try std.json.parseFromSliceLeaky(Value, arena, actual[0], .{});
+    const names = expected.names;
     var scratch: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     defer scratch.deinit();
 
@@ -68,18 +68,25 @@ pub fn main(init: std.process.Init) !u8 {
         .names = names,
     };
     const excuse: Excuse = if (excuse_path) |path| try .read(io, arena, path, names) else .{};
-    c.line = 1;
-    try c.boneNames(names, actual_names);
-    try c.exact(names, actual_names, "slots");
-    try c.exact(names, actual_names, "skins");
+    try c.boneNames(names, actual.names);
+    try c.exact(names, actual.names, "slots");
+    if (!common_skins) try c.exact(names, actual.names, "skins");
+    const actual_skins = actual.names.object.get("skins").?;
     // samples pair in order within a skin and animation, so a shorter animation shifts no other
     var groups: std.StringArrayHashMapUnmanaged([2]std.ArrayList(usize)) = .empty;
-    for ([_][]const []const u8{ expected, actual }, 0..) |lines, side| {
-        for (lines[1..], 1..) |line, i| {
+    for ([_]Dump{ expected, actual }, 0..) |dump, side| {
+        for (dump.frames, 0..) |frame, i| {
+            var cursor: Cursor = .{ .bytes = frame };
+            const skin = try cursor.text() orelse return error.Malformed;
+            const animation = try cursor.text() orelse return error.Malformed;
+            if (common_skins and side == 0 and Excuse.find(actual_skins, skin) == null) continue;
+            const key = try std.fmt.allocPrint(scratch.allocator(), "{s}\x00{s}", .{ skin, animation });
             defer _ = scratch.reset(.retain_capacity);
-            const sample = try std.json.parseFromSliceLeaky(struct { skin: []const u8, animation: []const u8 }, scratch.allocator(), line, .{ .ignore_unknown_fields = true });
-            const key = try std.fmt.allocPrint(arena, "{s}\x00{s}", .{ sample.skin, sample.animation });
-            const entry = try groups.getOrPutValue(arena, key, .{ .empty, .empty });
+            const entry = try groups.getOrPut(arena, key);
+            if (!entry.found_existing) {
+                entry.key_ptr.* = try arena.dupe(u8, key);
+                entry.value_ptr.* = .{ .empty, .empty };
+            }
             try entry.value_ptr[side].append(arena, i);
         }
     }
@@ -92,8 +99,8 @@ pub fn main(init: std.process.Init) !u8 {
         for (es[0..paired], as[0..paired]) |ei, ai| {
             defer _ = scratch.reset(.retain_capacity);
             c.line = ei + 1;
-            const e = try std.json.parseFromSliceLeaky(Value, scratch.allocator(), expected[ei], .{});
-            const a = try std.json.parseFromSliceLeaky(Value, scratch.allocator(), actual[ai], .{});
+            const e: Sample = try .parse(scratch.allocator(), expected.frames[ei]);
+            const a: Sample = try .parse(scratch.allocator(), actual.frames[ai]);
             try c.sample(&excuse, e, a);
         }
         c.context = animation;
@@ -110,18 +117,116 @@ pub fn main(init: std.process.Init) !u8 {
         c.excusing = false;
     }
     for (c.by_key.keys(), c.by_key.values()) |key, count| try out.print("  {s}: {d}\n", .{ key, count });
-    try out.print("{d} samples, {d} mismatches, max deviation {e}\n", .{ expected.len -| 1, c.mismatches, c.max_deviation });
+    try out.print("{d} samples, {d} mismatches, max deviation {e}\n", .{ expected.frames.len, c.mismatches, c.max_deviation });
     if (excuse_path != null) try out.print("excused {d}\n", .{c.excused});
     return if (c.mismatches == 0) 0 else 1;
 }
 
-fn readLines(io: Io, arena: std.mem.Allocator, path: []const u8) ![]const []const u8 {
-    const data = try Io.Dir.cwd().readFileAlloc(io, path, arena, .unlimited);
-    var lines: std.ArrayList([]const u8) = .empty;
-    var it = std.mem.tokenizeScalar(u8, data, '\n');
-    while (it.next()) |line| try lines.append(arena, line);
-    return lines.items;
-}
+/// A JSON line of names, then frames written by oracle/dump.h and oracle/csharp/Output.cs
+const Dump = struct {
+    names: Value,
+    frames: []const []const u8,
+
+    fn open(io: Io, arena: std.mem.Allocator, path: []const u8) !Dump {
+        const handle = try Io.Dir.cwd().openFile(io, path, .{});
+        const length: usize = @intCast(try handle.length(io));
+        if (length == 0) return .{ .names = .null, .frames = &.{} };
+        const map = try handle.createMemoryMap(io, .{ .len = length, .protection = .{ .read = true, .write = false }, .populate = false });
+        const end = std.mem.indexOfScalar(u8, map.memory, '\n') orelse return error.Malformed;
+        var frames: std.ArrayList([]const u8) = .empty;
+        var cursor: Cursor = .{ .bytes = map.memory[end + 1 ..] };
+        while (cursor.bytes.len > 0) try frames.append(arena, try cursor.take(try cursor.count() orelse return error.Malformed));
+        return .{ .names = try std.json.parseFromSliceLeaky(Value, arena, map.memory[0..end], .{}), .frames = frames.items };
+    }
+};
+
+const Cursor = struct {
+    bytes: []const u8,
+
+    fn take(c: *Cursor, n: usize) ![]const u8 {
+        if (n > c.bytes.len) return error.Malformed;
+        defer c.bytes = c.bytes[n..];
+        return c.bytes[0..n];
+    }
+
+    fn int(c: *Cursor) !i32 {
+        return std.mem.readInt(i32, (try c.take(4))[0..4], .little);
+    }
+
+    fn float(c: *Cursor) !f32 {
+        return @bitCast(try c.int());
+    }
+
+    /// Negative counts are null
+    fn count(c: *Cursor) !?usize {
+        return std.math.cast(usize, try c.int());
+    }
+
+    fn text(c: *Cursor) !?[]const u8 {
+        return try c.take(try c.count() orelse return null);
+    }
+
+    fn list(c: *Cursor, T: type) !?[]align(1) const T {
+        return @ptrCast(try c.take((try c.count() orelse return null) * @sizeOf(T)));
+    }
+};
+
+const Floats = ?[]align(1) const f32;
+
+const Sample = struct {
+    skin: []const u8,
+    animation: []const u8,
+    time: f32,
+    events: ?[]const Event,
+    bones: []const Floats,
+    slots: []const Slot,
+    draw_order: []align(1) const i32,
+
+    const Event = struct { name: []const u8, int: i32, float: f32, string: []const u8, volume: f32, balance: f32, time: f32, audio: []const u8 };
+    const Slot = struct { attachment: ?[]const u8, color: Floats, dark: Floats, sequence: ?i32, vertices: Floats, clip: Floats };
+
+    fn parse(arena: std.mem.Allocator, frame: []const u8) !Sample {
+        var c: Cursor = .{ .bytes = frame };
+        const skin = try c.text() orelse return error.Malformed;
+        const animation = try c.text() orelse return error.Malformed;
+        const time = try c.float();
+        var events: ?[]Event = null;
+        if (try c.count()) |n| {
+            events = try arena.alloc(Event, n);
+            for (events.?) |*e| e.* = .{
+                .name = try c.text() orelse return error.Malformed,
+                .int = try c.int(),
+                .float = try c.float(),
+                .string = try c.text() orelse return error.Malformed,
+                .volume = try c.float(),
+                .balance = try c.float(),
+                .time = try c.float(),
+                .audio = try c.text() orelse return error.Malformed,
+            };
+        }
+        const bones = try arena.alloc(Floats, try c.count() orelse return error.Malformed);
+        for (bones) |*b| b.* = try c.list(f32);
+        const slots = try arena.alloc(Slot, try c.count() orelse return error.Malformed);
+        for (slots) |*s| {
+            s.attachment = try c.text();
+            s.color = try c.list(f32);
+            s.dark = try c.list(f32);
+            const sequence = try c.int();
+            s.sequence = if (sequence == std.math.minInt(i32)) null else sequence;
+            s.vertices = try c.list(f32);
+            s.clip = try c.list(f32);
+        }
+        return .{
+            .skin = skin,
+            .animation = animation,
+            .time = time,
+            .events = events,
+            .bones = bones,
+            .slots = slots,
+            .draw_order = try c.list(i32) orelse return error.Malformed,
+        };
+    }
+};
 
 const Comparison = struct {
     out: *Io.Writer,
@@ -146,43 +251,38 @@ const Comparison = struct {
     /// Trailing helper bones of the actual skeleton
     helpers: usize = 0,
 
-    fn sample(c: *Comparison, excuse: *const Excuse, e: Value, a: Value) !void {
-        const skin = e.object.get("skin").?.string;
-        const animation = e.object.get("animation").?.string;
+    fn sample(c: *Comparison, excuse: *const Excuse, e: Sample, a: Sample) !void {
+        const animation = e.animation;
         c.excusing = excuse.all(animation);
-        try c.events(e.object.get("events") orelse .null, a.object.get("events") orelse .null);
+        try c.events(e.events, a.events);
         c.excusing = false;
-        try c.numbers(e.object.get("time").?, a.object.get("time").?, "time");
-        const eb = e.object.get("bones").?.array.items;
-        const all = a.object.get("bones").?.array.items;
-        const ab = all[0..all.len -| c.helpers];
-        if (eb.len != ab.len) try c.mismatch("bone count {d} vs {d}", .{ eb.len, ab.len });
+        try c.number(e.time, a.time, "time");
+        const ab = a.bones[0..a.bones.len -| c.helpers];
+        if (e.bones.len != ab.len) try c.mismatch("bone count {d} vs {d}", .{ e.bones.len, ab.len });
         const bone_names = c.names.object.get("bones").?.array.items;
-        for (eb[0..@min(eb.len, ab.len)], ab[0..@min(eb.len, ab.len)], 0..) |bone_e, bone_a, i| {
+        const bones = @min(e.bones.len, ab.len);
+        for (e.bones[0..bones], ab[0..bones], 0..) |bone_e, bone_a, i| {
             c.context = if (i < bone_names.len) bone_names[i].string else "";
             c.excusing = excuse.bone(animation, i);
             try c.numbers(bone_e, bone_a, "bones");
         }
         c.context = "";
         c.excusing = excuse.order(animation);
-        try c.exact(e, a, "drawOrder");
+        if (!std.mem.eql(u8, @ptrCast(e.draw_order), @ptrCast(a.draw_order))) try c.mismatch("{s} differs", .{"drawOrder"});
         c.excusing = false;
-        const es = e.object.get("slots").?.array.items;
-        const as = a.object.get("slots").?.array.items;
-        if (es.len != as.len) return c.mismatch("slot count {d} vs {d}", .{ es.len, as.len });
+        if (e.slots.len != a.slots.len) return c.mismatch("slot count {d} vs {d}", .{ e.slots.len, a.slots.len });
         const slot_names = c.names.object.get("slots").?.array.items;
-        for (es, as, 0..) |slot_e, slot_a, i| {
+        for (e.slots, a.slots, 0..) |slot_e, slot_a, i| {
             c.context = if (i < slot_names.len) slot_names[i].string else "";
-            c.excusing = excuse.slot(animation, skin, i);
+            c.excusing = excuse.slot(animation, e.skin, i);
             // Dropped attachments draw nothing in the target
-            if (c.dropped and slot_a.object.get("attachment").? == .null and slot_e.object.get("attachment").? != .null) continue;
-            try c.exact(slot_e, slot_a, "attachment");
-            if (slot_e.object.get("sequence") != null and slot_a.object.get("sequence") != null) try c.exact(slot_e, slot_a, "sequence");
-            try c.numbers(slot_e.object.get("color").?, slot_a.object.get("color").?, "color");
-            if (c.dark) try c.numbers(slot_e.object.get("dark").?, slot_a.object.get("dark").?, "dark");
-            const clipping = slot_e.object.get("clip").? != .null;
-            if (!c.clip_region or !clipping) try c.numbers(slot_e.object.get("vertices").?, slot_a.object.get("vertices").?, "vertices");
-            if (c.clip) try c.numbers(slot_e.object.get("clip").?, slot_a.object.get("clip").?, "clip");
+            if (c.dropped and slot_a.attachment == null and slot_e.attachment != null) continue;
+            if (!same(slot_e.attachment, slot_a.attachment)) try c.mismatch("{s} differs", .{"attachment"});
+            if (slot_e.sequence != null and slot_a.sequence != null and slot_e.sequence.? != slot_a.sequence.?) try c.mismatch("{s} differs", .{"sequence"});
+            try c.numbers(slot_e.color, slot_a.color, "color");
+            if (c.dark) try c.numbers(slot_e.dark, slot_a.dark, "dark");
+            if (!c.clip_region or slot_e.clip == null) try c.numbers(slot_e.vertices, slot_a.vertices, "vertices");
+            if (c.clip) try c.numbers(slot_e.clip, slot_a.clip, "clip");
         }
         c.context = "";
         c.excusing = false;
@@ -199,7 +299,7 @@ const Comparison = struct {
             entry.value_ptr.* += 1;
         }
         if (c.mismatches > max_reported) return;
-        try c.out.print("line {d} {s}: " ++ fmt ++ "\n", .{ c.line, c.context } ++ args);
+        try c.out.print("sample {d} {s}: " ++ fmt ++ "\n", .{ c.line, c.context } ++ args);
     }
 
     fn boneNames(c: *Comparison, e: Value, a: Value) !void {
@@ -218,52 +318,47 @@ const Comparison = struct {
         if (!equal(ev, av)) try c.mismatch("{s} differs", .{key});
     }
 
-    /// Event is name int float string volume balance time audio, volume and balance only load with audio
-    fn events(c: *Comparison, e: Value, a: Value) !void {
-        if (e == .null or a == .null) {
-            if (!equal(e, a)) try c.mismatch("{s} differ", .{"events"});
-            return;
-        }
-        if (e.array.items.len != a.array.items.len) return c.mismatch("{s} count differs", .{"events"});
-        for (e.array.items, a.array.items) |x, y| {
-            for ([_]usize{ 0, 1, 3, 7 }) |i| {
-                if (!equal(x.array.items[i], y.array.items[i])) try c.mismatch("{s} differ", .{"events"});
+    /// Volume and balance only load with audio
+    fn events(c: *Comparison, expected: ?[]const Sample.Event, actual: ?[]const Sample.Event) !void {
+        const es = expected orelse return if (actual != null) c.mismatch("{s} differ", .{"events"});
+        const as = actual orelse return c.mismatch("{s} differ", .{"events"});
+        if (es.len != as.len) return c.mismatch("{s} count differs", .{"events"});
+        for (es, as) |e, a| {
+            if (!std.mem.eql(u8, e.name, a.name) or e.int != a.int or !std.mem.eql(u8, e.string, a.string) or !std.mem.eql(u8, e.audio, a.audio)) {
+                try c.mismatch("{s} differ", .{"events"});
             }
-            const audio = x.array.items[7].string.len > 0;
-            for ([_]usize{ 2, 4, 5, 6 }) |i| {
-                if (audio or i == 2 or i == 6) try c.numbers(x.array.items[i], y.array.items[i], "events");
-            }
+            try c.number(e.float, a.float, "events");
+            try c.number(e.time, a.time, "events");
+            if (e.audio.len == 0) continue;
+            try c.number(e.volume, a.volume, "events");
+            try c.number(e.balance, a.balance, "events");
         }
     }
 
-    fn numbers(c: *Comparison, e: Value, a: Value, key: []const u8) !void {
-        switch (e) {
-            .array => |ea| {
-                if (a != .array or a.array.items.len != ea.items.len) return c.mismatch("{s} length differs", .{key});
-                for (ea.items, a.array.items) |x, y| try c.numbers(x, y, key);
-            },
-            .null => if (a != .null) try c.mismatch("{s} null differs", .{key}),
-            else => {
-                const x = toFloat(e) orelse return c.mismatch("{s} not a number", .{key});
-                const y = toFloat(a) orelse return c.mismatch("{s} not a number", .{key});
-                const deviation = @abs(x - y);
-                if (!c.excusing) c.max_deviation = @max(c.max_deviation, deviation);
-                const color = std.mem.eql(u8, key, "color") or std.mem.eql(u8, key, "dark");
-                const allowed = if (color) @min(c.abs_tolerance, c.color_tolerance) else c.abs_tolerance + c.rel_tolerance * @max(@abs(x), @abs(y));
-                if (deviation > allowed) {
-                    try c.mismatch("{s} {d} vs {d}", .{ key, x, y });
-                }
-            },
+    fn numbers(c: *Comparison, expected: Floats, actual: Floats, key: []const u8) !void {
+        const es = expected orelse return if (actual != null) c.mismatch("{s} null differs", .{key});
+        const as = actual orelse return c.mismatch("{s} length differs", .{key});
+        if (es.len != as.len) return c.mismatch("{s} length differs", .{key});
+        for (es, as) |e, a| try c.number(e, a, key);
+    }
+
+    fn number(c: *Comparison, expected: f32, actual: f32, key: []const u8) !void {
+        if (!std.math.isFinite(expected) or !std.math.isFinite(actual)) {
+            if (std.math.isFinite(expected) or std.math.isFinite(actual)) try c.mismatch("{s} {d} vs {d}", .{ key, expected, actual });
+            return;
         }
+        const x: f64 = expected;
+        const y: f64 = actual;
+        const deviation = @abs(x - y);
+        if (!c.excusing) c.max_deviation = @max(c.max_deviation, deviation);
+        const color = std.mem.eql(u8, key, "color") or std.mem.eql(u8, key, "dark");
+        const allowed = if (color) @min(c.abs_tolerance, c.color_tolerance) else c.abs_tolerance + c.rel_tolerance * @max(@abs(x), @abs(y));
+        if (deviation > allowed) try c.mismatch("{s} {d} vs {d}", .{ key, x, y });
     }
 };
 
-fn toFloat(v: Value) ?f64 {
-    return switch (v) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        else => null,
-    };
+fn same(a: ?[]const u8, b: ?[]const u8) bool {
+    return std.mem.eql(u8, a orelse return b == null, b orelse return false);
 }
 
 fn equal(a: Value, b: Value) bool {

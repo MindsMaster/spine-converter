@@ -23,7 +23,7 @@ value() {
 	awk -v key="$1" '$1 == key { $1 = ""; sub(/^ /, ""); print }' "$expect"
 }
 
-# converted <input> <to> <format> [flags] dumps the conversion into $tmp/target.jsonl with its report in $tmp/report
+# converted <input> <to> <format> [flags] dumps the conversion into $tmp/target.dump with its report in $tmp/report
 converted() {
 	local input=$1 to=$2 format=$3 output status=0
 	shift 3
@@ -34,7 +34,7 @@ converted() {
 		return 1
 	}
 	flip_report
-	csharp "${dll[$to]}" "$output" "$target_atlas" "$tmp/target.jsonl" || {
+	csharp "${dll[$to]}" "$output" "$target_atlas" "$tmp/target.dump" || {
 		why="$to runtime does not load the output: $(head -1 "$tmp/err")"
 		return 1
 	}
@@ -72,7 +72,7 @@ judged() {
 	tolerance=${tolerance:-5e-4 5e-5}
 	if [ "$(value rewrite)" = yes ]; then
 		converted "$input" "$to" "$format" --no-rewrite && reported $codes && remedied rewrite $codes || return 1
-		if "$bin/pose-compare" --clip-region "$tmp/source.jsonl" "$tmp/target.jsonl" $tolerance >"$tmp/compare"; then
+		if "$bin/pose-compare" --clip-region "$tmp/source.dump" "$tmp/target.dump" $tolerance >"$tmp/compare"; then
 			why="poses match with --no-rewrite"
 			return 1
 		fi
@@ -82,25 +82,25 @@ judged() {
 			why="rewritten with losses: $(awk -F"\t" '($1 == "dropped" || $1 == "approximated") && $2 != "control"' "$tmp/report" | cut -f3 | sort -u | paste -sd' ')"
 			return 1
 		fi
-		"$bin/pose-compare" --clip-region "$tmp/source.jsonl" "$tmp/target.jsonl" $tolerance >"$tmp/compare" || {
+		"$bin/pose-compare" --clip-region "$tmp/source.dump" "$tmp/target.dump" $tolerance >"$tmp/compare" || {
 			why="poses differ with rewrites: $(sed -n 1p "$tmp/compare")"
 			return 1
 		}
 	elif [ -z "$codes" ] || ! grep -qv "\.rewritten\$" <<<"$codes"; then
 		converted "$input" "$to" "$format" && reported $codes || return 1
-		"$bin/pose-compare" $(render_flags) "$tmp/source.jsonl" "$tmp/target.jsonl" $tolerance >"$tmp/compare" || {
+		"$bin/pose-compare" $(render_flags) "$tmp/source.dump" "$tmp/target.dump" $tolerance >"$tmp/compare" || {
 			why="poses differ: $(sed -n 1p "$tmp/compare")"
 			return 1
 		}
 	else
 		converted "$input" "$to" "$format" && reported $codes || return 1
 		if [ -n "$(value remedy)" ]; then remedied "$(value remedy)" $codes || return 1; fi
-		if "$bin/pose-compare" $(render_flags) "$tmp/source.jsonl" "$tmp/target.jsonl" $tolerance >"$tmp/compare"; then
+		if "$bin/pose-compare" $(render_flags) "$tmp/source.dump" "$tmp/target.dump" $tolerance >"$tmp/compare"; then
 			why="poses match without excuse"
 			return 1
 		fi
 		written "$input" "$tmp/scope.json" --to 4.3 --json && "$bin/pose-scope" "$tmp/scope.json" "$tmp/report" >"$tmp/scope" &&
-			"$bin/pose-compare" $(render_flags) --excuse "$tmp/scope" "$tmp/source.jsonl" "$tmp/target.jsonl" $tolerance >"$tmp/compare" || {
+			"$bin/pose-compare" $(render_flags) --excuse "$tmp/scope" "$tmp/source.dump" "$tmp/target.dump" $tolerance >"$tmp/compare" || {
 			why="poses differ with excuse: $(sed -n 1p "$tmp/compare")"
 			return 1
 		}
@@ -133,7 +133,7 @@ fixture() {
 	editor=$(tr " " , <<<"${editor:-$(editor_keys "$version")}")
 	for format in json binary; do
 		why=""
-		if ! SPC_EDITOR=$editor csharp "${dll[$from]}" "$input" "$atlas" "$tmp/source.jsonl"; then
+		if ! SPC_EDITOR=$editor csharp "${dll[$from]}" "$input" "$atlas" "$tmp/source.dump"; then
 			why="$from runtime does not load the source: $(head -1 "$tmp/err")"
 		else
 			judged "$input" "$format" || true
@@ -164,7 +164,7 @@ convex() {
 	name="$(basename "$dir")/$(basename "$input")"
 	sed 's/"type": *"clipping",/& "convex": true,/' "$input" >"$tmp/convex.json"
 	version=$("$bin/spine-converter" detect "$input" | cut -f3)
-	SPC_EDITOR=$(editor_keys "$version") csharp "${dll[4.3]}" "$tmp/convex.json" "$atlas" "$tmp/source.jsonl" || {
+	SPC_EDITOR=$(editor_keys "$version") csharp "${dll[4.3]}" "$tmp/convex.json" "$atlas" "$tmp/source.dump" || {
 		failed "$name"
 		return 0
 	}
@@ -181,14 +181,14 @@ convex() {
 			fail=$((fail + 1))
 		elif grep -q "^dropped\|^approximated" "$tmp/report"; then
 			# other losses of the export may differ only inside their scope
-			if "$bin/pose-compare" --clip-region "$tmp/source.jsonl" "$tmp/target.jsonl" 5e-4 5e-5 >"$tmp/compare" ||
-				{ written "$tmp/convex.json" "$tmp/scope.json" --to 4.3 --json && excused "$tmp/scope.json" --clip-region "$tmp/source.jsonl" "$tmp/target.jsonl" 5e-4 5e-5; }; then
+			if "$bin/pose-compare" --clip-region "$tmp/source.dump" "$tmp/target.dump" 5e-4 5e-5 >"$tmp/compare" ||
+				{ written "$tmp/convex.json" "$tmp/scope.json" --to 4.3 --json && excused "$tmp/scope.json" --clip-region "$tmp/source.dump" "$tmp/target.dump" 5e-4 5e-5; }; then
 				pass=$((pass + 1))
 			else
 				mismatched "$name $format"
 			fi
 		else
-			check "$name $format" --clip-region "$tmp/source.jsonl" "$tmp/target.jsonl" 5e-4 5e-5
+			check "$name $format" --clip-region "$tmp/source.dump" "$tmp/target.dump" 5e-4 5e-5
 		fi
 	done
 }

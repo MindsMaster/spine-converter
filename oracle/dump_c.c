@@ -3,6 +3,8 @@
 #include <spine/spine.h>
 #include <spine/extension.h>
 
+#include "dump.h"
+
 #include <locale.h>
 #include <math.h>
 #include <stdio.h>
@@ -64,21 +66,7 @@ static void printString(const char *value) {
     putchar('"');
 }
 
-static void printColor(float r, float g, float b, float a) {
-    putchar('[');
-    printFloat(r);
-    putchar(',');
-    printFloat(g);
-    putchar(',');
-    printFloat(b);
-    if (a >= 0) {
-        putchar(',');
-        printFloat(a);
-    }
-    putchar(']');
-}
-
-static void printVertices(spSlot *slot) {
+static void putVertices(spSlot *slot) {
     spAttachment *attachment = slot->attachment;
     int count = 0;
     if (attachment && attachment->type == SP_ATTACHMENT_REGION) {
@@ -108,22 +96,17 @@ static void printVertices(spSlot *slot) {
         spVertexAttachment_computeWorldVertices(vertices, slot, buffer);
 #endif
     }
-    putchar('[');
-    for (int i = 0; i < count; i++) {
-        if (i) putchar(',');
-        printFloat(buffer[i]);
-    }
-    putchar(']');
+    putFloats(buffer, count);
 }
 
 static const int clip_cells = 4;
 
 /** Covered fraction of each cell of a grid over the clipping polygon bounds */
-static void printClip(spSlot *slot) {
+static void putClip(spSlot *slot) {
 #if SPINE_VERSION >= 306
     spAttachment *attachment = slot->attachment;
     if (!attachment || attachment->type != SP_ATTACHMENT_CLIPPING) {
-        printf("null");
+        putNull();
         return;
     }
     spClippingAttachment *clip = (spClippingAttachment *)attachment;
@@ -139,13 +122,13 @@ static void printClip(spSlot *slot) {
     }
     spSkeletonClipping *clipper = spSkeletonClipping_create();
     if (spSkeletonClipping_clipStart(clipper, slot, clip) == 0) {
-        printf("[]");
+        putInt(0);
         spSkeletonClipping_dispose(clipper);
         return;
     }
     float w = (maxX - minX) / clip_cells, h = (maxY - minY) / clip_cells;
     unsigned short triangles[] = {0, 1, 2, 0, 2, 3};
-    putchar('[');
+    float covered[16];
     for (int cell = 0; cell < clip_cells * clip_cells; cell++) {
         float x = minX + w * (cell % clip_cells), y = minY + h * (cell / clip_cells);
         float quad[] = {x, y, x + w, y, x + w, y + h, x, y + h};
@@ -160,38 +143,34 @@ static void printClip(spSlot *slot) {
             float cx = v[t[i + 2] * 2], cy = v[t[i + 2] * 2 + 1];
             area += fabsf((bx - ax) * (cy - ay) - (cx - ax) * (by - ay)) / 2;
         }
-        if (cell) putchar(',');
-        printFloat(w * h > 0 ? area / (w * h) : 0);
+        covered[cell] = w * h > 0 ? area / (w * h) : 0;
     }
-    putchar(']');
+    putFloats(covered, clip_cells * clip_cells);
     spSkeletonClipping_clipEnd2(clipper);
     spSkeletonClipping_dispose(clipper);
 #else
     (void)slot;
-    printf("null");
+    putNull();
 #endif
 }
 
-/** Audio events start with 3.7, older events print the 3.7 defaults */
-static void printEvents(spEvent **events, int count) {
-    printf(",\"events\":[");
+/** Audio events start with 3.7, older events write the 3.7 defaults */
+static void putEvents(spEvent **events, int count) {
+    putInt(count);
     for (int i = 0; i < count; i++) {
         spEvent *event = events[i];
-        if (i) putchar(',');
-        putchar('[');
-        printString(event->data->name);
-        printf(",%d,", event->intValue);
-        printFloat(event->floatValue);
-        putchar(',');
-        printString(event->stringValue);
-        printf(",1,0,");
-        printFloat(event->time);
-        printf(",\"\"]");
+        putText(event->data->name);
+        putInt(event->intValue);
+        putFloat(event->floatValue);
+        putText(event->stringValue);
+        putFloat(1);
+        putFloat(0);
+        putFloat(event->time);
+        putText("");
     }
-    putchar(']');
 }
 
-static void printSample(
+static void putSample(
     spSkeleton *skeleton,
     const char *skin,
     const char *animation,
@@ -199,61 +178,49 @@ static void printSample(
     spEvent **events,
     int eventCount
 ) {
-    printf("{\"skin\":");
-    printString(skin);
-    printf(",\"animation\":");
-    printString(animation);
-    printf(",\"time\":");
-    printFloat(time);
-    if (events) printEvents(events, eventCount);
+    putText(skin);
+    putText(animation);
+    putFloat(time);
+    if (events)
+        putEvents(events, eventCount);
+    else
+        putNull();
 
-    printf(",\"bones\":[");
+    putInt(skeleton->bonesCount);
     for (int i = 0; i < skeleton->bonesCount; i++) {
         spBone *bone = skeleton->bones[i];
-        if (i) putchar(',');
         float values[] = {bone->a, bone->b, bone->c, bone->d, bone->worldX, bone->worldY};
-        putchar('[');
-        for (int v = 0; v < 6; v++) {
-            if (v) putchar(',');
-            printFloat(values[v]);
-        }
-        putchar(']');
+        putFloats(values, 6);
     }
 
-    printf("],\"slots\":[");
+    putInt(skeleton->slotsCount);
     for (int i = 0; i < skeleton->slotsCount; i++) {
         spSlot *slot = skeleton->slots[i];
-        if (i) putchar(',');
-        printf("{\"attachment\":");
         if (slot->attachment)
-            printString(slot->attachment->name);
+            putText(slot->attachment->name);
         else
-            printf("null");
-        printf(",\"color\":");
+            putNull();
 #if SPINE_VERSION >= 306
-        printColor(slot->color.r, slot->color.g, slot->color.b, slot->color.a);
-        printf(",\"dark\":");
-        if (slot->darkColor)
-            printColor(slot->darkColor->r, slot->darkColor->g, slot->darkColor->b, -1);
-        else
-            printf("null");
+        float light[] = {slot->color.r, slot->color.g, slot->color.b, slot->color.a};
+        putFloats(light, 4);
+        if (slot->darkColor) {
+            float dark[] = {slot->darkColor->r, slot->darkColor->g, slot->darkColor->b};
+            putFloats(dark, 3);
+        } else
+            putNull();
 #else
-        printColor(slot->r, slot->g, slot->b, slot->a);
-        printf(",\"dark\":null");
+        float light[] = {slot->r, slot->g, slot->b, slot->a};
+        putFloats(light, 4);
+        putNull();
 #endif
-        printf(",\"vertices\":");
-        printVertices(slot);
-        printf(",\"clip\":");
-        printClip(slot);
-        putchar('}');
+        putNoSequence();
+        putVertices(slot);
+        putClip(slot);
     }
 
-    printf("],\"drawOrder\":[");
-    for (int i = 0; i < skeleton->slotsCount; i++) {
-        if (i) putchar(',');
-        printf("%d", skeleton->drawOrder[i]->data->index);
-    }
-    printf("]}\n");
+    putInt(skeleton->slotsCount);
+    for (int i = 0; i < skeleton->slotsCount; i++) putInt(skeleton->drawOrder[i]->data->index);
+    endFrame();
 }
 
 static int printAtlas(spAtlas *atlas) {
@@ -393,7 +360,7 @@ int main(int argc, char **argv) {
         spSkeleton_setSkin(skeleton, skin);
         spSkeleton_setToSetupPose(skeleton);
         spSkeleton_updateWorldTransform(skeleton);
-        printSample(skeleton, skinName, "", 0, NULL, 0);
+        putSample(skeleton, skinName, "", 0, NULL, 0);
 
         for (int a = 0; a < data->animationsCount; a++) {
             spAnimation *animation = data->animations[a];
@@ -407,7 +374,7 @@ int main(int argc, char **argv) {
                 spSkeleton_setToSetupPose(skeleton);
                 apply(animation, skeleton, time, time, NULL, NULL);
                 spSkeleton_updateWorldTransform(skeleton);
-                printSample(skeleton, skinName, animation->name, time, frame < 0 ? events : NULL, count);
+                putSample(skeleton, skinName, animation->name, time, frame < 0 ? events : NULL, count);
             }
             free(events);
         }

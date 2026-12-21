@@ -2,6 +2,8 @@
 // Output matches dump_4.3.cpp
 #include <spine/spine.h>
 
+#include "dump.h"
+
 #include <locale.h>
 #include <math.h>
 #include <stdio.h>
@@ -101,10 +103,10 @@ static void updateWorldTransform(Skeleton &skeleton, float delta) {
 #endif
 }
 
-static void printVertices(Slot &slot, Vector<float> &buffer) {
+static void putVertices(Slot &slot, Vector<float> &buffer) {
     // inactive bones keep stale world transforms
     if (!isActive(slot.getBone())) {
-        printf("null");
+        putNull();
         return;
     }
     Attachment *attachment = slot.getAttachment();
@@ -124,21 +126,16 @@ static void printVertices(Slot &slot, Vector<float> &buffer) {
         buffer.setSize(count, 0);
         vertices->computeWorldVertices(slot, 0, count, buffer, 0, 2);
     }
-    putchar('[');
-    for (size_t i = 0; i < count; i++) {
-        if (i) putchar(',');
-        printFloat(buffer[i]);
-    }
-    putchar(']');
+    putFloats(buffer.buffer(), (int)count);
 }
 
 static const int clip_cells = 4;
 
 /** Covered fraction of each cell of a grid over the clipping polygon bounds */
-static void printClip(Slot &slot) {
+static void putClip(Slot &slot) {
     Attachment *attachment = isActive(slot.getBone()) ? slot.getAttachment() : nullptr;
     if (!attachment || !attachment->getRTTI().isExactly(ClippingAttachment::rtti)) {
-        printf("null");
+        putNull();
         return;
     }
     ClippingAttachment *clip = static_cast<ClippingAttachment *>(attachment);
@@ -155,12 +152,12 @@ static void printClip(Slot &slot) {
     }
     SkeletonClipping clipper;
     if (clipper.clipStart(slot, clip) == 0) {
-        printf("[]");
+        putInt(0);
         return;
     }
     float w = (maxX - minX) / clip_cells, h = (maxY - minY) / clip_cells;
     unsigned short triangles[] = {0, 1, 2, 0, 2, 3};
-    putchar('[');
+    float covered[clip_cells * clip_cells];
     for (int cell = 0; cell < clip_cells * clip_cells; cell++) {
         float x = minX + w * (cell % clip_cells), y = minY + h * (cell / clip_cells);
         float quad[] = {x, y, x + w, y, x + w, y + h, x, y + h};
@@ -175,42 +172,32 @@ static void printClip(Slot &slot) {
             float cx = v[t[i + 2] * 2], cy = v[t[i + 2] * 2 + 1];
             area += fabsf((bx - ax) * (cy - ay) - (cx - ax) * (by - ay)) / 2;
         }
-        if (cell) putchar(',');
-        printFloat(w * h > 0 ? area / (w * h) : 0);
+        covered[cell] = w * h > 0 ? area / (w * h) : 0;
     }
-    putchar(']');
+    putFloats(covered, clip_cells * clip_cells);
     clipper.clipEnd();
 }
 
-static void printEvents(Vector<Event *> &events) {
-    printf(",\"events\":[");
+static void putEvents(Vector<Event *> &events) {
+    putInt((int)events.size());
     for (size_t i = 0; i < events.size(); i++) {
         Event &event = *events[i];
-        if (i) putchar(',');
-        putchar('[');
-        printString(event.getData().getName());
-        printf(",%d,", event.getIntValue());
-        printFloat(event.getFloatValue());
-        putchar(',');
-        printString(event.getStringValue());
-        putchar(',');
-        printFloat(event.getVolume());
-        putchar(',');
-        printFloat(event.getBalance());
-        putchar(',');
-        printFloat(event.getTime());
-        putchar(',');
+        putText(event.getData().getName().buffer());
+        putInt(event.getIntValue());
+        putFloat(event.getFloatValue());
+        putText(event.getStringValue().buffer());
+        putFloat(event.getVolume());
+        putFloat(event.getBalance());
+        putFloat(event.getTime());
 #if SPINE_VERSION >= 308
-        printString(event.getData().getAudioPath());
+        putText(event.getData().getAudioPath().buffer());
 #else
-        printString(const_cast<EventData &>(event.getData()).getAudioPath());
+        putText(const_cast<EventData &>(event.getData()).getAudioPath().buffer());
 #endif
-        putchar(']');
     }
-    putchar(']');
 }
 
-static void printSample(
+static void putSample(
     Skeleton &skeleton,
     const String &skin,
     const String &animation,
@@ -218,21 +205,20 @@ static void printSample(
     Vector<Event *> *events,
     Vector<float> &buffer
 ) {
-    printf("{\"skin\":");
-    printString(skin);
-    printf(",\"animation\":");
-    printString(animation);
-    printf(",\"time\":");
-    printFloat(time);
-    if (events) printEvents(*events);
+    putText(skin.buffer());
+    putText(animation.buffer());
+    putFloat(time);
+    if (events)
+        putEvents(*events);
+    else
+        putNull();
 
-    printf(",\"bones\":[");
     Vector<Bone *> &bones = skeleton.getBones();
+    putInt((int)bones.size());
     for (size_t i = 0; i < bones.size(); i++) {
         Bone &bone = *bones[i];
-        if (i) putchar(',');
         if (!isActive(bone)) {
-            printf("null");
+            putNull();
             continue;
         }
         float values[] = {
@@ -243,46 +229,26 @@ static void printSample(
             bone.getWorldX(),
             bone.getWorldY()
         };
-        putchar('[');
-        for (int v = 0; v < 6; v++) {
-            if (v) putchar(',');
-            printFloat(values[v]);
-        }
-        putchar(']');
+        putFloats(values, 6);
     }
 
-    printf("],\"slots\":[");
     Vector<Slot *> &slots = skeleton.getSlots();
+    putInt((int)slots.size());
     for (size_t i = 0; i < slots.size(); i++) {
         Slot &slot = *slots[i];
-        if (i) putchar(',');
-        printf("{\"attachment\":");
         if (slot.getAttachment())
-            printString(slot.getAttachment()->getName());
+            putText(slot.getAttachment()->getName().buffer());
         else
-            printf("null");
+            putNull();
         Color &color = slot.getColor();
-        printf(",\"color\":[");
-        printFloat(color.r);
-        putchar(',');
-        printFloat(color.g);
-        putchar(',');
-        printFloat(color.b);
-        putchar(',');
-        printFloat(color.a);
-        printf("],\"dark\":");
+        float light[] = {color.r, color.g, color.b, color.a};
+        putFloats(light, 4);
         if (slot.hasDarkColor()) {
             Color &dark = slot.getDarkColor();
-            putchar('[');
-            printFloat(dark.r);
-            putchar(',');
-            printFloat(dark.g);
-            putchar(',');
-            printFloat(dark.b);
-            putchar(']');
-        } else {
-            printf("null");
-        }
+            float values[] = {dark.r, dark.g, dark.b};
+            putFloats(values, 3);
+        } else
+            putNull();
 #if SPINE_VERSION >= 401
         Attachment *attachment = slot.getAttachment();
         Sequence *sequence = nullptr;
@@ -293,23 +259,20 @@ static void printSample(
         if (sequence) {
             int index = slot.getSequenceIndex() == -1 ? sequence->getSetupIndex() : slot.getSequenceIndex();
             int last = (int) sequence->getRegions().size() - 1;
-            printf(",\"sequence\":%d", index < last ? index : last);
-        }
+            putInt(index < last ? index : last);
+        } else
+            putNoSequence();
+#else
+        putNoSequence();
 #endif
-        printf(",\"vertices\":");
-        printVertices(slot, buffer);
-        printf(",\"clip\":");
-        printClip(slot);
-        putchar('}');
+        putVertices(slot, buffer);
+        putClip(slot);
     }
 
-    printf("],\"drawOrder\":[");
     Vector<Slot *> &order = skeleton.getDrawOrder();
-    for (size_t i = 0; i < order.size(); i++) {
-        if (i) putchar(',');
-        printf("%d", order[i]->getData().getIndex());
-    }
-    printf("]}\n");
+    putInt((int)order.size());
+    for (size_t i = 0; i < order.size(); i++) putInt(order[i]->getData().getIndex());
+    endFrame();
 }
 
 static int printAtlas(Atlas &atlas) {
@@ -446,7 +409,7 @@ int main(int argc, char **argv) {
         skeleton.setSkin(skin);
         skeleton.setToSetupPose();
         updateWorldTransform(skeleton, -1);
-        printSample(skeleton, skinName, none, 0, nullptr, buffer);
+        putSample(skeleton, skinName, none, 0, nullptr, buffer);
 
         for (size_t a = 0; a < animations.size(); a++) {
             Animation &animation = *animations[a];
@@ -480,7 +443,7 @@ int main(int argc, char **argv) {
                     MixDirection_In
                 );
                 updateWorldTransform(skeleton, delta);
-                printSample(
+                putSample(
                     skeleton,
                     skinName,
                     animation.getName(),

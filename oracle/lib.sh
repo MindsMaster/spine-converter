@@ -163,22 +163,6 @@ linear_keys() {
 	' "$json"
 }
 
-# common_skins <dump> <other dump>, prints the samples of skins the other dump also has
-# skel exports before 4.0 drop skins without attachments
-common_skins() {
-	perl -e '
-		open my $o, "<", $ARGV[1] or die; my $h = <$o>;
-		my ($list) = $h =~ /"skins":(\[[^]]*\])/;
-		my %keep = map { $_ => 1 } $list =~ /"((?:[^"\\]|\\.)*)"/g;
-		open my $d, "<", $ARGV[0] or die;
-		while (<$d>) {
-			if ($. == 1) { s/"skins":\[[^]]*\]/"skins":$list/; print; next }
-			my ($skin) = /^\{"skin":"((?:[^"\\]|\\.)*)"/;
-			print if $keep{$skin};
-		}
-	' "$1" "$2"
-}
-
 declare -A dumpers
 
 # csharp_dumper <minor> sets dll to the C# dumper of a minor, built once per run and shared by cases
@@ -216,9 +200,9 @@ migrated() {
 	if [ "$(cut -d. -f1,2 <<<"$version")" = "$from" ] && editor_dated "$version"; then
 		sharp=1
 		editor=$(editor_keys "$version")
-		csharp_dumper "$from" && SPC_EDITOR=$editor csharp "$dll" "$input" "$atlas" "$tmp/source.jsonl"
+		csharp_dumper "$from" && SPC_EDITOR=$editor csharp "$dll" "$input" "$atlas" "$tmp/source.dump"
 	else
-		dump "$from" "$input" "$atlas" "$tmp/source.jsonl" 2>/dev/null
+		dump "$from" "$input" "$atlas" "$tmp/source.dump" 2>/dev/null
 	fi || {
 		echo "SKIP $name: $from runtime does not load it"
 		skipped=$((skipped + 1))
@@ -238,9 +222,9 @@ migrated() {
 			continue
 		fi
 		if [ -n "$sharp" ]; then
-			csharp_dumper "$to" && csharp "$dll" "$output" "$(atlas_in "$to" "$atlas")" "$tmp/target.jsonl"
+			csharp_dumper "$to" && csharp "$dll" "$output" "$(atlas_in "$to" "$atlas")" "$tmp/target.dump"
 		else
-			dump "$to" "$output" "$(atlas_in "$to" "$atlas")" "$tmp/target.jsonl" 2>/dev/null
+			dump "$to" "$output" "$(atlas_in "$to" "$atlas")" "$tmp/target.dump" 2>/dev/null
 		fi || {
 			failed "$name to $to $format"
 			continue
@@ -248,10 +232,10 @@ migrated() {
 		flip_report
 		clip=$(render_flags)
 		codes=$(awk -F'\t' '$2 == "pose" || $3 == "animation.duration.approximated" { print $3 }' "$tmp/report" | sort -u | paste -sd' ')
-		if "$bin/pose-compare" $clip "$tmp/source.jsonl" "$tmp/target.jsonl" "$@" >"$tmp/compare"; then
+		if "$bin/pose-compare" $clip "$tmp/source.dump" "$tmp/target.dump" "$@" >"$tmp/compare"; then
 			pass=$((pass + 1))
 		elif [ -n "$codes" ] && written "$input" "$tmp/scope.json" --to 4.3 --json &&
-			excused "$tmp/scope.json" $clip "$tmp/source.jsonl" "$tmp/target.jsonl" "$@"; then
+			excused "$tmp/scope.json" $clip "$tmp/source.dump" "$tmp/target.dump" "$@"; then
 			echo "LOSSY $name to $to $format: $codes$excuse"
 			lossy=$((lossy + 1))
 			pass=$((pass + 1))

@@ -27,7 +27,7 @@ static class Program {
 	static void Vertices (Skeleton skeleton, Slot slot, ref float[] buffer) {
 		// inactive bones keep stale world transforms
 		if (!slot.Bone.Active) {
-			Write("null");
+			PutNull();
 			return;
 		}
 		Attachment attachment = slot.AppliedPose.Attachment;
@@ -42,12 +42,7 @@ static class Program {
 			if (buffer.Length < count) buffer = new float[count];
 			vertices.ComputeWorldVertices(skeleton, slot, 0, count, buffer, 0, 2);
 		}
-		Write("[");
-		for (int i = 0; i < count; i++) {
-			if (i > 0) Write(",");
-			Float(buffer[i]);
-		}
-		Write("]");
+		PutFloats(buffer.AsSpan(0, count));
 	}
 
 	/// Covered fraction of each cell of a grid over the clipping polygon bounds
@@ -55,7 +50,7 @@ static class Program {
 		Attachment attachment = null;
 		if (slot.Bone.Active) attachment = slot.AppliedPose.Attachment;
 		if (attachment == null || attachment.GetType() != typeof(ClippingAttachment)) {
-			Write("null");
+			PutNull();
 			return;
 		}
 		var clip = (ClippingAttachment)attachment;
@@ -71,12 +66,12 @@ static class Program {
 		}
 		var clipper = new SkeletonClipping();
 		if (clipper.ClipStart(skeleton, slot, clip) == 0) {
-			Write("[]");
+			PutInt(0);
 			return;
 		}
 		float w = (maxX - minX) / ClipCells, h = (maxY - minY) / ClipCells;
 		int[] triangles = { 0, 1, 2, 0, 2, 3 };
-		Write("[");
+		var covered = new float[ClipCells * ClipCells];
 		for (int cell = 0; cell < ClipCells * ClipCells; cell++) {
 			float x = minX + w * (cell % ClipCells), y = minY + h * (cell / ClipCells);
 			float[] quad = { x, y, x + w, y, x + w, y + h, x, y + h };
@@ -91,115 +86,74 @@ static class Program {
 				float cx = v[t[i + 2] * 2], cy = v[t[i + 2] * 2 + 1];
 				area += MathF.Abs((bx - ax) * (cy - ay) - (cx - ax) * (by - ay)) / 2;
 			}
-			if (cell > 0) Write(",");
-			Float(w * h > 0 ? area / (w * h) : 0);
+			covered[cell] = w * h > 0 ? area / (w * h) : 0;
 		}
-		Write("]");
+		PutFloats(covered);
 		clipper.ClipEnd();
 	}
 
 	static void Events (ExposedList<Event> events) {
-		Write(",\"events\":[");
+		PutInt(events.Count);
 		for (int i = 0; i < events.Count; i++) {
 			Event e = events.Items[i];
-			if (i > 0) Write(",");
-			Write("[");
-			Str(e.Data.Name);
-			Write(",");
-			Int(e.Int);
-			Write(",");
-			Float(e.Float);
-			Write(",");
-			Str(e.String);
-			Write(",");
-			Float(e.Volume);
-			Write(",");
-			Float(e.Balance);
-			Write(",");
-			Float(e.Time);
-			Write(",");
-			Str(e.Data.AudioPath);
-			Write("]");
+			PutText(e.Data.Name);
+			PutInt(e.Int);
+			PutFloat(e.Float);
+			PutText(e.String);
+			PutFloat(e.Volume);
+			PutFloat(e.Balance);
+			PutFloat(e.Time);
+			PutText(e.Data.AudioPath);
 		}
-		Write("]");
 	}
 
 	static void Sample (Skeleton skeleton, string skin, string animation, float time, ExposedList<Event> events, ref float[] buffer) {
-		Write("{\"skin\":");
-		Str(skin);
-		Write(",\"animation\":");
-		Str(animation);
-		Write(",\"time\":");
-		Float(time);
-		if (events != null) Events(events);
+		PutText(skin);
+		PutText(animation);
+		PutFloat(time);
+		if (events != null)
+			Events(events);
+		else
+			PutNull();
 
-		Write(",\"bones\":[");
 		ExposedList<Bone> bones = skeleton.Bones;
+		PutInt(bones.Count);
 		for (int i = 0; i < bones.Count; i++) {
 			BonePose pose = bones.Items[i].AppliedPose;
-			if (i > 0) Write(",");
 			if (!bones.Items[i].Active) {
-				Write("null");
+				PutNull();
 				continue;
 			}
-			float[] values = { pose.A, pose.B, pose.C, pose.D, pose.WorldX, pose.WorldY };
-			Write("[");
-			for (int v = 0; v < 6; v++) {
-				if (v > 0) Write(",");
-				Float(values[v]);
-			}
-			Write("]");
+			PutFloats(new[] { pose.A, pose.B, pose.C, pose.D, pose.WorldX, pose.WorldY });
 		}
 
-		Write("],\"slots\":[");
 		ExposedList<Slot> slots = skeleton.Slots;
+		PutInt(slots.Count);
 		for (int i = 0; i < slots.Count; i++) {
 			SlotPose pose = slots.Items[i].AppliedPose;
-			if (i > 0) Write(",");
-			Write("{\"attachment\":");
 			if (pose.Attachment != null)
-				Str(pose.Attachment.Name);
+				PutText(pose.Attachment.Name);
 			else
-				Write("null");
+				PutNull();
 			Color32F color = pose.GetColor();
-			Write(",\"color\":[");
-			Float(color.r);
-			Write(",");
-			Float(color.g);
-			Write(",");
-			Float(color.b);
-			Write(",");
-			Float(color.a);
-			Write("],\"dark\":");
+			PutFloats(new[] { color.r, color.g, color.b, color.a });
 			if (pose.HasDarkColor) {
 				Color32F dark = pose.GetDarkColor().Value;
-				Write("[");
-				Float(dark.r);
-				Write(",");
-				Float(dark.g);
-				Write(",");
-				Float(dark.b);
-				Write("]");
+				PutFloats(new[] { dark.r, dark.g, dark.b });
 			} else
-				Write("null");
-			if (pose.Attachment is IHasSequence sequenced && sequenced.Sequence.Regions.Length > 1) {
-				Write(",\"sequence\":");
-				Int(sequenced.Sequence.ResolveIndex(pose));
-			}
-			Write(",\"vertices\":");
+				PutNull();
+			if (pose.Attachment is IHasSequence sequenced && sequenced.Sequence.Regions.Length > 1)
+				PutInt(sequenced.Sequence.ResolveIndex(pose));
+			else
+				PutNoSequence();
 			Vertices(skeleton, slots.Items[i], ref buffer);
-			Write(",\"clip\":");
 			Clip(skeleton, slots.Items[i]);
-			Write("}");
 		}
 
-		Write("],\"drawOrder\":[");
 		ExposedList<Slot> order = skeleton.DrawOrder.AppliedPose;
-		for (int i = 0; i < order.Count; i++) {
-			if (i > 0) Write(",");
-			Int(order.Items[i].Data.Index);
-		}
-		Write("]}\n");
+		PutInt(order.Count);
+		for (int i = 0; i < order.Count; i++) PutInt(order.Items[i].Data.Index);
+		EndFrame();
 	}
 
 	// spine-cpp filters start at Unknown
@@ -292,6 +246,7 @@ static class Program {
 		Write(",");
 		Names("skins", Map(data.Skins, s => s.Name));
 		Write("}\n");
+		Out.Flush();
 
 		float[] buffer = new float[0];
 		var events = new ExposedList<Event>();

@@ -2,11 +2,49 @@ using System;
 using System.Globalization;
 using System.IO;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Text;
 
 /// Mirrors the printf calls of oracle/dump.cpp
 static class Output {
-	public static readonly TextWriter Out = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false), 1 << 16) { NewLine = "\n" };
+	static readonly Stream stream = new BufferedStream(Console.OpenStandardOutput(), 1 << 16);
+	public static readonly TextWriter Out = new StreamWriter(stream, new UTF8Encoding(false), 1 << 16) { NewLine = "\n" };
+	static readonly MemoryStream frame = new MemoryStream();
+
+	/// Frames mirror oracle/dump.h
+	public static void PutInt (int value) {
+		frame.Write(MemoryMarshal.AsBytes(new ReadOnlySpan<int>(ref value)));
+	}
+
+	public static void PutFloat (float value) {
+		PutInt(BitConverter.SingleToInt32Bits(value));
+	}
+
+	public static void PutText (string value) {
+		byte[] bytes = Encoding.UTF8.GetBytes(value ?? "");
+		PutInt(bytes.Length);
+		frame.Write(bytes);
+	}
+
+	public static void PutFloats (ReadOnlySpan<float> values) {
+		PutInt(values.Length);
+		frame.Write(MemoryMarshal.AsBytes(values));
+	}
+
+	public static void PutNull () {
+		PutInt(-1);
+	}
+
+	public static void PutNoSequence () {
+		PutInt(int.MinValue);
+	}
+
+	public static void EndFrame () {
+		int size = (int)frame.Length;
+		stream.Write(MemoryMarshal.AsBytes(new ReadOnlySpan<int>(ref size)));
+		stream.Write(frame.GetBuffer(), 0, size);
+		frame.SetLength(0);
+	}
 
 	public static void Write (string text) {
 		Out.Write(text);

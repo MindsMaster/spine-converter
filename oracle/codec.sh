@@ -14,7 +14,7 @@ one() {
 	[ -f "$json" ] || return 0
 	atlas=$(atlas_for "$dir") || return 0
 	name="$version $(basename "$dir")/$stem"
-	dump "$version" "$skel" "$atlas" "$tmp/skel.jsonl" && dump "$version" "$json" "$atlas" "$tmp/json.jsonl" || {
+	dump "$version" "$skel" "$atlas" "$tmp/skel.dump" && dump "$version" "$json" "$atlas" "$tmp/json.dump" || {
 		failed "$name"
 		return 0
 	}
@@ -23,11 +23,11 @@ one() {
 		source_file=$([ "$from" = skel ] && echo "$skel" || echo "$json")
 		target="$tmp/out.$to"
 		flag=$([ "$to" = json ] && echo --json || echo --binary)
-		written "$source_file" "$target" "$flag" && dump "$version" "$target" "$atlas" "$tmp/out.jsonl" || {
+		written "$source_file" "$target" "$flag" && dump "$version" "$target" "$atlas" "$tmp/out.dump" || {
 			failed "$name $from to $to"
 			continue
 		}
-		check "$name $from to $to" "$tmp/$from.jsonl" "$tmp/out.jsonl" 1e-5 1e-6
+		check "$name $from to $to" "$tmp/$from.dump" "$tmp/out.dump" 1e-5 1e-6
 	done
 }
 

@@ -49,11 +49,11 @@ posed() {
 	esac
 	atlas=$(atlas_for "$dir") || atlas=$(synth_atlas "$input" "$version") || return 0
 	name="$version $(basename "$dir")/$(basename "$input")"
-	dump "$version" "$input" "$atlas" "$tmp/cpp.jsonl" && csharp "$dll" "$input" "$atlas" "$tmp/csharp.jsonl" || {
+	dump "$version" "$input" "$atlas" "$tmp/cpp.dump" && csharp "$dll" "$input" "$atlas" "$tmp/csharp.dump" || {
 		failed "$name"
 		return 0
 	}
-	check "$name" "$tmp/cpp.jsonl" "$tmp/csharp.jsonl" $(tolerance "$name")
+	check "$name" "$tmp/cpp.dump" "$tmp/csharp.dump" $(tolerance "$name")
 }
 
 declare -A dll
