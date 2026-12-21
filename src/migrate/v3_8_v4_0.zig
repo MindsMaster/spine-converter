@@ -291,13 +291,16 @@ const Channel = struct {
         return i;
     }
 
-    fn at(ch: Channel, t: f64, left: bool) f64 {
+    fn at(ch: Channel, t: f64, left: bool, baked: bool) f64 {
         const keys = ch.keys;
         if (keys.len == 0 or t < keys[0].time or left and t == keys[0].time) return ch.default;
         const i = ch.last(t, !left);
         if (i + 1 == keys.len) return keys[i].value;
-        if (left and t == keys[i + 1].time) return if (keys[i].curve == .stepped) keys[i].value else keys[i + 1].value;
-        return segmentAt(keys[i], keys[i + 1], t);
+        if (!baked) {
+            if (t == keys[i].time) return keys[i].value;
+            if (left and t == keys[i + 1].time) return if (keys[i].curve == .stepped) keys[i].value else keys[i + 1].value;
+        }
+        return segmentAt(keys[i], keys[i + 1], t, left);
     }
 
     /// The segment spanning u to w, null outside the keys
@@ -356,22 +359,26 @@ fn samples(a: Key, b: Key, c: [4]f64) [9][2]f64 {
     return out;
 }
 
-fn segmentAt(a: Key, b: Key, t: f64) f64 {
+/// Handles outside the segment make the curve jump
+fn segmentAt(a: Key, b: Key, t: f64, left: bool) f64 {
     switch (a.curve) {
-        .linear => return a.value + (t - a.time) / (b.time - a.time) * (b.value - a.value),
+        .linear => return lerp(.{ a.time, a.value }, .{ b.time, b.value }, t),
         .stepped => return a.value,
         .bezier => |c| {
-            const points = samples(a, b, c);
-            var x = a.time;
-            var y = a.value;
-            for (points) |p| {
-                if (p[0] >= t) return y + (t - x) / (p[0] - x) * (p[1] - y);
-                x = p[0];
-                y = p[1];
+            var from: [2]f64 = .{ a.time, a.value };
+            for (samples(a, b, c)) |p| {
+                if (p[0] > t or left and p[0] == t) return lerp(from, p, t);
+                from = p;
             }
-            return y + (t - x) / (b.time - x) * (b.value - y);
+            return lerp(from, .{ b.time, b.value }, t);
         },
     }
+}
+
+fn lerp(a: [2]f64, b: [2]f64, t: f64) f64 {
+    if (t == a[0]) return a[1];
+    if (t == b[0]) return b[1];
+    return a[1] + (t - a[0]) / (b[0] - a[0]) * (b[1] - a[1]);
 }
 
 const Bezier = struct {
@@ -1369,25 +1376,25 @@ const Migration = struct {
 
         var result: Resampled = .{ .keys = &.{} };
         var out: std.ArrayList(Out) = .empty;
-        var stepped = false;
+        var previous: Plan = .{};
         for (keys, 0..) |u, j| {
-            const right = try m.sample(channels, u, false);
-            if (j > 0 and !stepped) {
-                const left = try m.sample(channels, u, true);
+            var p: Plan = if (j + 1 == keys.len) .{} else plan(channels, u, keys[j + 1], max_delta);
+            if (p.bake and quantized) {
+                result.approximated = true;
+                if (p.dominant) |d| p = .{ .curve = .{ .bezier = d } };
+            }
+            const right = try m.sample(channels, u, false, p.bake);
+            if (j > 0 and previous.curve != .stepped) {
+                const left = try m.sample(channels, u, true, previous.bake);
                 if (!std.mem.eql(f64, left, right)) try out.append(m.arena, .{ .time = u, .values = left, .curve = .stepped, .src = srcOf(channels[0], u, false) });
             }
+            previous = p;
             const src = srcOf(channels[0], u, true);
             if (j + 1 == keys.len) {
                 try out.append(m.arena, .{ .time = u, .values = right, .curve = .linear, .src = src });
                 break;
             }
             const w = keys[j + 1];
-            var p = plan(channels, u, w, max_delta);
-            if (p.bake and quantized) {
-                result.approximated = true;
-                if (p.dominant) |d| p = .{ .curve = .{ .bezier = d } };
-            }
-            stepped = !p.bake and p.curve == .stepped;
             try out.append(m.arena, .{ .time = u, .values = right, .curve = p.curve, .src = src });
             if (!p.bake) continue;
             var inner: std.ArrayList(f64) = .empty;
@@ -1401,7 +1408,10 @@ const Migration = struct {
             std.mem.sort(f64, inner.items, {}, std.sort.asc(f64));
             for (inner.items, 0..) |t, i| {
                 if (i > 0 and inner.items[i - 1] == t) continue;
-                try out.append(m.arena, .{ .time = t, .values = try m.sample(channels, t, false), .curve = .linear, .src = src });
+                const before = try m.sample(channels, t, true, true);
+                const after = try m.sample(channels, t, false, true);
+                if (!std.mem.eql(f64, before, after)) try out.append(m.arena, .{ .time = t, .values = before, .curve = .stepped, .src = src });
+                try out.append(m.arena, .{ .time = t, .values = after, .curve = .linear, .src = src });
             }
         }
         if (max_delta == std.math.inf(f64)) {
@@ -1429,9 +1439,9 @@ const Migration = struct {
         return result;
     }
 
-    fn sample(m: *Migration, channels: []const Channel, t: f64, left: bool) Error![]f64 {
+    fn sample(m: *Migration, channels: []const Channel, t: f64, left: bool, baked: bool) Error![]f64 {
         const values = try m.arena.alloc(f64, channels.len);
-        for (values, channels) |*v, ch| v.* = ch.at(t, left);
+        for (values, channels) |*v, ch| v.* = ch.at(t, left, baked);
         return values;
     }
 
