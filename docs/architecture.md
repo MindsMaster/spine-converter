@@ -278,6 +278,7 @@ Rewrite fixtures compare clipped regions instead of clipping polygon vertices. `
 | 3.8 | a skin without attachments crashes the JSON loader |
 | 4.0 | JSON transform timelines ignore mixShearY after the first key |
 | 4.0 | two bone IK yields NaN from float rounding |
+| 4.0 | skel alpha timelines read every key after the first as 0 or 1 |
 | 4.1 | JSON transform constraint timelines keep the shear mix of the first key |
 | 3.8 | skel slot dark colors read in the wrong byte order |
 | 4.0 | JSON two color timelines read dark green in place of dark red |
