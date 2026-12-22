@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.1.1
+
+Fixes a wrong pose in downgrades from 4.x to 3.8 and older. The C ABI and the report codes are unchanged.
+
+| Area | Fix |
+|---|---|
+| 4.x to 3.8 and older | Curves with time handles outside their two keys jump in the runtime. Where such a curve becomes linear keys it now keeps the jump, before it moved evenly between the keys and the report did not list it |
+
+Skeletons converted down from 4.x with 1.1.0 or older are worth converting again. Upgrades give the same output as 1.1.0.
+
+### Verification
+
+| Set | Result |
+|---|---|
+| Official exports | every version pair, both formats, no failure against the runtimes of spine-runtimes at 2026-12-21 |
+| New fixture | curves with handles before, after and past both keys on translate and rotate timelines |
+
 ## 1.1.0
 
 Android and iOS support. The C ABI is unchanged.
