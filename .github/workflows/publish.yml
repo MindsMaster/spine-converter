@@ -1,0 +1,74 @@
+name: Publish
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of a published release
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  TAG: ${{ inputs.tag || github.event.release.tag_name }}
+
+# npm NuGet and PyPI trust this file name
+jobs:
+  npm:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: lts/*
+      - run: |
+          gh release download "$TAG" --pattern "*-npm.tgz" --pattern SHA256SUMS
+          sha256sum --check --ignore-missing SHA256SUMS
+      - run: |
+          if [ "$(npm view "spine-converter@${TAG#v}" version)" = "${TAG#v}" ]; then
+            echo "${TAG#v} is already on npm"
+          else
+            npm publish ./*-npm.tgz
+          fi
+
+  nuget:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 8.0.x
+      - run: |
+          gh release download "$TAG" --pattern "*.nupkg" --pattern SHA256SUMS
+          sha256sum --check --ignore-missing SHA256SUMS
+      - uses: NuGet/login@v1
+        id: login
+        with:
+          user: an5w1r
+      - run: dotnet nuget push ./*.nupkg --api-key "$KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+        env:
+          KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+
+  pypi:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - run: |
+          gh release download "$TAG" --pattern "*.whl" --pattern SHA256SUMS
+          sha256sum --check --ignore-missing SHA256SUMS
+          mkdir dist
+          mv ./*.whl dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true

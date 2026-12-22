@@ -70,7 +70,7 @@ oracle/all.sh
 | 版本 | 在 `build.zig.zon`、`bindings/js/package.json`、`bindings/python/pyproject.toml`、`bindings/csharp/Directory.Build.props` 和 `bindings/unity/package.json` 中设置，`tools/versions.sh` 检查它们一致 |
 | 说明 | 在 `CHANGELOG.md` 中添加 `## <version>` 一节，作为发布说明 |
 | 标签 | 推送 `v<version>`，发布工作流用 `tools/package.sh` 构建全部产物并创建草稿发布 |
-| 发布 | 检查草稿后发布 |
+| 发布 | 检查草稿后发布，发布工作流通过可信发布者将文件上传到 npm、NuGet 和 PyPI，重试时用标签手动运行它 |
 
 ## 规则
 

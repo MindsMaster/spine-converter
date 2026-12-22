@@ -68,7 +68,7 @@ A new C ABI function reaches every binding in the same change.
 | version | set it in `build.zig.zon`, `bindings/js/package.json`, `bindings/python/pyproject.toml`, `bindings/csharp/Directory.Build.props` and `bindings/unity/package.json`, `tools/versions.sh` checks they agree |
 | notes | add a `## <version>` section to `CHANGELOG.md`, it becomes the release text |
 | tag | push `v<version>`, the release workflow builds every artifact with `tools/package.sh` and opens a draft release |
-| publish | review the draft and publish it |
+| publish | review the draft and publish it, the publish workflow uploads its files to npm, NuGet and PyPI through their trusted publishers, run it by hand with the tag to retry |
 
 ## Rules
 
