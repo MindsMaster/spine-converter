@@ -270,6 +270,8 @@ Rewrite fixtures compare clipped regions instead of clipping polygon vertices. `
 
 `oracle/` holds one program per version, built by `build.zig` from the official runtime of that version. `dump_c.c` serves the spine-c of 3.5 and 3.6, `dump.cpp` serves the spine-cpp of 3.7 to 4.2 and `dump_4.3.cpp` serves the pose API of 4.3. 3.5 comes from tag 3.5.51, because the 3.5 branch moved on to 3.6 betas. spine-c builds without the shift and nonnull sanitizers, because it shifts into the sign bit and copies zero bytes from null. The runtimes are development dependencies only.
 
+`tools/runtimes.txt` holds the last reviewed commit of each runtime branch. `tools/watch-runtimes.sh` lists later commits to the loader and pose files of spine-libgdx and a default branch missing from the file. `.github/workflows/upstream.yml` runs it daily and keeps the list in one issue. After a review `--review` records the branch tips.
+
 `tools/fetch-runtimes.sh` applies `oracle/patches/<version>.patch` to spine-c for 3.5 and 3.6 or spine-cpp from 3.7, and `oracle/patches/<version>-csharp.patch` to spine-csharp after export. Each patch backports an upstream fix the oracle depends on or aligns the runtime with spine-libgdx, which the editor runs.
 
 | Version | Backported fix |

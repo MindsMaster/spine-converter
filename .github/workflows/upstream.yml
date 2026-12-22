@@ -1,0 +1,39 @@
+name: Upstream
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * *"
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  watch:
+    if: github.repository == 'MindsMaster/spine-converter' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: List unreviewed runtime commits
+        run: |
+          git clone --filter=blob:none --no-checkout https://github.com/EsotericSoftware/spine-runtimes "$RUNNER_TEMP/spine-runtimes"
+          tools/watch-runtimes.sh "$RUNNER_TEMP/spine-runtimes" >"$RUNNER_TEMP/changes.md"
+          cat "$RUNNER_TEMP/changes.md" >>"$GITHUB_STEP_SUMMARY"
+      - name: Update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: Unreviewed spine-runtimes changes
+        run: |
+          changes="$RUNNER_TEMP/changes.md"
+          number=$(gh issue list --state open --author "app/github-actions" --limit 100 --json number,title --jq "map(select(.title == \"$TITLE\"))[0].number // empty")
+          if [ ! -s "$changes" ]; then
+            [ -z "$number" ] || gh issue close "$number" --comment "Every branch is reviewed"
+          elif [ -z "$number" ]; then
+            gh issue create --title "$TITLE" --body-file "$changes"
+          elif [ "$(gh issue view "$number" --json body --jq .body | tr -d '\r')" != "$(cat "$changes")" ]; then
+            gh issue edit "$number" --body-file "$changes"
+            gh issue comment "$number" --body "The list changed"
+          fi
