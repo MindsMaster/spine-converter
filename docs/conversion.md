@@ -43,6 +43,13 @@ The runtimes changed how some data poses, such as transform constraint mixes, IK
 
 Data outside the condition of a rewrite is reported. [changes/rewrites.md](changes/rewrites.md) lists every rewrite and its condition.
 
+## Editing
+
+| Target | Keys and curves |
+|---|---|
+| newer | every key and Bézier curve is kept, only rewrites add helper bones, constraints or keys |
+| 3.8 or older from 4.0 or newer | a key holds one curve for all its values, so values with different curves become linear keys at the 9 points the runtime samples per curve |
+
 ## Downgrades
 
 An older target drops or approximates the features it lacks, such as physics, sliders, sequences, clipping modes and transform constraint properties. Each one is reported with its impact.
